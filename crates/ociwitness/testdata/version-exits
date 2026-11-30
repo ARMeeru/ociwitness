@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test runtime whose --version prints a version, then fails.
+echo "fake runtime 1.0"
+exit 2

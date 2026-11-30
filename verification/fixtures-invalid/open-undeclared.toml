@@ -1,0 +1,4 @@
+# Check 5: open on a node neither declared nor a default.
+title = "Open undeclared node"
+[[probe]]
+open = "/dev/fuse"

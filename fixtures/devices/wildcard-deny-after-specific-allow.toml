@@ -1,0 +1,27 @@
+# youki-dev/youki#3911 case 2: a wildcard char deny after a specific allow.
+# c 3:0 is the control: no fixture rule and no built-in list allows it.
+title = "Wildcard char deny after a specific allow"
+refs  = ["youki-dev/youki#3911"]
+
+[requires]
+cgroup = "v2"
+free_char_majors = [3]
+
+[spec.linux]
+devices = [
+  { path = "/dev/fuse",              type = "c", major = 10, minor = 229, fileMode = 0o666 },
+  { path = "/dev/ociwitness-c-3-0",  type = "c", major = 3,  minor = 0,   fileMode = 0o666 },
+]
+
+[spec.linux.resources]
+devices = [
+  { allow = false, access = "rwm" },
+  { allow = true,  type = "c", major = 10, minor = 229, access = "rwm" },
+  { allow = false, type = "c", access = "rwm" },
+]
+
+[[probe]]
+open = "/dev/fuse"
+
+[[probe]]
+open = "/dev/ociwitness-c-3-0"

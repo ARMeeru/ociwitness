@@ -1,0 +1,6 @@
+# Check 2: linux.cgroupsPath is owned by the tool.
+title = "Owned field cgroupsPath"
+[[probe]]
+open = "/dev/null"
+[spec.linux]
+cgroupsPath = "/evil"

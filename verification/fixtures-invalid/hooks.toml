@@ -1,0 +1,7 @@
+# Check 2 (allowlist): hooks run on the host as root, so a fixture may not set them.
+title = "Host hook"
+[[probe]]
+open = "/dev/null"
+[[spec.hooks.createRuntime]]
+path = "/bin/touch"
+args = ["touch", "/tmp/ociwitness-hook-ran"]

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Fake OCI runtime. State (the --root dir) drives behavior via marker files.
+ROOT=""
+CMD=""
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --root) ROOT="$2"; shift 2;;
+    *) CMD="$1"; shift; ARGS=("$@"); break;;
+  esac
+done
+case "$CMD" in
+  --version)
+    echo "fake runtime 1.0"
+    ;;
+  create)
+    # ARGS: --bundle B ID
+    set -- "${ARGS[@]}"
+    B=""; ID=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in --bundle) B="$2"; shift 2;; *) ID="$1"; shift;; esac
+    done
+    if [[ -f "$ROOT/create-fail" ]]; then echo "create refused" >&2; exit 1; fi
+    if [[ -f "$ROOT/create-kill" ]]; then kill -KILL $$; fi
+    echo "$B" > "$ROOT/$ID.bundle"
+    ;;
+  start)
+    set -- "${ARGS[@]}"; ID="$1"
+    if [[ -f "$ROOT/start-fail" ]]; then echo "start failed" >&2; exit 1; fi
+    if [[ -f "$ROOT/start-kill" ]]; then kill -KILL $$; fi
+    B=$(cat "$ROOT/$ID.bundle" 2>/dev/null)
+    if [[ -n "$B" && -f "$ROOT/results-template.jsonl" ]]; then
+      OUT=$(python3 -c "import json;c=json.load(open('$B/config.json'));print([m['source'] for m in c.get('mounts',[]) if m.get('destination')=='/ociwitness/out'][0])")
+      mkdir -p "$OUT"
+      cp "$ROOT/results-template.jsonl" "$OUT/results.jsonl"
+    fi
+    ;;
+  state)
+    set -- "${ARGS[@]}"; ID="$1"
+    if [[ -f "$ROOT/state-fail" ]]; then exit 1; fi
+    if [[ -f "$ROOT/state-hang" ]]; then exec sleep 30; fi
+    if [[ -f "$ROOT/state-kill" ]]; then kill -KILL $$; fi
+    # Simulate the probe finishing (done line written, process exited) between
+    # the tool's results read and this state call.
+    B=$(cat "$ROOT/$ID.bundle" 2>/dev/null)
+    if [[ -n "$B" && -f "$ROOT/results-on-state.jsonl" ]]; then
+      OUT=$(python3 -c "import json;c=json.load(open('$B/config.json'));print([m['source'] for m in c.get('mounts',[]) if m.get('destination')=='/ociwitness/out'][0])")
+      mkdir -p "$OUT"
+      cp "$ROOT/results-on-state.jsonl" "$OUT/results.jsonl"
+    fi
+    if [[ -f "$ROOT/state-status" ]]; then cat "$ROOT/state-status"
+    elif [[ -f "$ROOT/$ID.bundle" ]]; then echo '{"status":"stopped"}'
+    else echo "container $ID does not exist" >&2; exit 1; fi
+    ;;
+  delete)
+    set -- "${ARGS[@]}"; ID="${@: -1}"
+    if [[ -f "$ROOT/delete-fail" ]]; then echo "delete failed" >&2; exit 1; fi
+    rm -f "$ROOT/$ID.bundle"
+    ;;
+  *)
+    echo "unknown command $CMD" >&2; exit 2;;
+esac
+exit 0

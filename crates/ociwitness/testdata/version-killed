@@ -1,0 +1,4 @@
+#!/bin/sh
+# Test runtime whose --version prints a version, then is killed.
+echo "fake runtime 1.0"
+kill -KILL $$

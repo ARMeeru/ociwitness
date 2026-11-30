@@ -1,0 +1,10 @@
+# Check 1: `majr` is a typo oci-spec would drop, turning the rule into a wildcard.
+title = "Unknown key typo (majr)"
+[[probe]]
+mknod = "b 8:0"
+[spec.process.capabilities]
+bounding  = ["CAP_MKNOD"]
+effective = ["CAP_MKNOD"]
+permitted = ["CAP_MKNOD"]
+[spec.linux.resources]
+devices = [{ allow = false, type = "b", majr = 8, minor = 0, access = "m" }]

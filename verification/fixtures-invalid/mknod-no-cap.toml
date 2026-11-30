@@ -1,0 +1,4 @@
+# Check 4: mknod without CAP_MKNOD in bounding/effective/permitted.
+title = "mknod without CAP_MKNOD"
+[[probe]]
+mknod = "b 8:0"

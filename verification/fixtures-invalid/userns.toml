@@ -1,0 +1,7 @@
+# Check 2 (allowlist): linux.namespaces is not a fixture field (a user namespace would also
+# make mknod fail for reasons unrelated to the device cgroup).
+title = "User namespace present"
+[[probe]]
+open = "/dev/null"
+[[spec.linux.namespaces]]
+type = "user"

@@ -1,0 +1,28 @@
+# youki-dev/youki#3911 case 1: a hole in a wildcard char allow.
+# c 3:0 is the control: inside the wildcard, outside the hole, on no built-in
+# allow list, with no driver behind it (an allowed open gives ENXIO).
+title = "Hole in a wildcard char allow"
+refs  = ["youki-dev/youki#3911"]
+
+[requires]
+cgroup = "v2"
+free_char_majors = [3]
+
+[spec.linux]
+devices = [
+  { path = "/dev/fuse",              type = "c", major = 10, minor = 229, fileMode = 0o666 },
+  { path = "/dev/ociwitness-c-3-0",  type = "c", major = 3,  minor = 0,   fileMode = 0o666 },
+]
+
+[spec.linux.resources]
+devices = [
+  { allow = false, access = "rwm" },
+  { allow = true,  type = "c", access = "rwm" },
+  { allow = false, type = "c", major = 10, minor = 229, access = "rwm" },
+]
+
+[[probe]]
+open = "/dev/fuse"
+
+[[probe]]
+open = "/dev/ociwitness-c-3-0"

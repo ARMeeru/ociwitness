@@ -1,0 +1,5 @@
+# Parse error: a probe with two kind keys.
+title = "Two kind keys"
+[[probe]]
+mknod = "b 8:0"
+open = "/dev/null"

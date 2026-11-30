@@ -1,0 +1,17 @@
+[package]
+name = "ociwitness"
+description = "Run the same OCI bundle on several container runtimes and report where they differ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+oci-spec.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook.workspace = true
+toml.workspace = true

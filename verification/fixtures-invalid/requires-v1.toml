@@ -1,0 +1,6 @@
+# Requirement skip on a cgroup v2 host: needs v1.
+title = "Needs cgroup v1"
+[requires]
+cgroup = "v1"
+[[probe]]
+open = "/dev/null"
