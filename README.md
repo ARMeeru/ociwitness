@@ -41,7 +41,9 @@ or pasting into an issue, and `results.json` with everything else, including eac
 `config.json` and the runtime's raw output. `--out` must be a new or empty directory, so results
 from different runs never mix.
 
-This part of `report.md` comes from a run on cgroup v2 with the cgroupfs driver:
+This part of `report.md` comes from a run on cgroup v2 with the cgroupfs driver. youki was built
+from main at 92ea09d8, which reports 0.8.0 and has the same device cgroup code as the v0.8.0
+release:
 
 > rules: allow a \*:\* rwm, deny b 8:0 m
 >
@@ -108,8 +110,8 @@ Planned next:
   cell that does not give the same answer every time is a finding in itself. youki-dev/youki#3950
   is an example: a terminal output flake that showed up in CI but not in 800 local runs.
 - A systemd driver column (`--runtime youki-systemd=/usr/local/bin/youki,--systemd-cgroup`).
-  youki-dev/youki#3911 lists the systemd driver as a separate case because it hands device rules to
-  the kernel differently (a deny-all `DeviceAllow` plus youki's eBPF program).
+  youki-dev/youki#3911 lists youki's systemd driver as a separate case; that driver applies device
+  rules as a deny-all `DeviceAllow` plus youki's eBPF program.
 - Terminal fixtures.
 
 Not planned: pass or fail verdicts against the spec (runtime-tools covers that), CI integration,

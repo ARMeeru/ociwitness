@@ -1,8 +1,8 @@
 # Used by scripts/root-verify.sh, not bundled: a known difference.
 # youki and crun add a built-in `allow c 5:1 rwm` (console); runc does not. Under
-# a deny-all rule, runc 1.5.3 denies opening /dev/console and crun 1.31 and
-# youki 0.8.0 allow it. The crun and youki cells are marked covered by a
-# built-in allow rule; the runc cell is not.
+# a deny-all rule, runc 1.5.3 denies opening /dev/console, and crun 1.31 and
+# youki (main at 92ea09d8, reporting 0.8.0) allow it. The crun and youki cells
+# are marked covered by a built-in allow rule; the runc cell is not.
 title = "Console (c 5:1) under deny-all: built-in allow differs by runtime"
 refs  = ["youki-dev/youki#3911"]
 

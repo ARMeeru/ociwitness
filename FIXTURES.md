@@ -76,7 +76,7 @@ is EPERM. ENXIO (no driver registered for the major, or no disk behind the numbe
 misc device such as `/dev/fuse` whose module is not loaded) come from the driver after the cgroup
 has let the open through, so they count as allowed and the errno is shown. Every other errno is
 reported raw as `error`, which keeps EACCES from SELinux or ENOENT from a missing node out of the
-denied column. youki's `runtimetest device_cgroup` reads errors the same way.
+denied column. youki's `runtimetest device_cgroup` also counts only EPERM as denied.
 
 Table labels come from the probe: `mknod b 8:0`, `open r /dev/fuse (c 10:229)`.
 
