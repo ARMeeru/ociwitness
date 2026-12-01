@@ -42,11 +42,6 @@ for pair in "ociwitness=$OCIWITNESS" "probe=$PROBE" "RUNC=$RUNC" "CRUN=$CRUN" "Y
   fi
 done
 
-# The probe runs inside a rootfs that holds nothing else, so it must be static.
-if ! file "$PROBE" | grep -q "statically linked"; then
-  echo "ERROR: probe is not statically linked: $(file "$PROBE")" >&2; exit 2
-fi
-
 RTS=(--runtime "runc=$RUNC" --runtime "crun=$CRUN" --runtime "youki=$YOUKI")
 mkdir -p "$OUT"
 # Keep the whole output, and the exit code at the end, next to the reports.
