@@ -177,8 +177,15 @@ for path, name in zip(sys.argv[1:], ["bundled", "extra"]):
             print(f"FAIL: {name}/{f['id']}: not measured (invalid={f.get('invalid')!r} skip={f.get('skip')!r})"); bad = 1
             continue
         for p in f["probes"]:
+            cell_runtimes = [c["runtime"] for c in p["cells"]]
+            if cell_runtimes != want_runtimes:
+                print(
+                    f"FAIL: {name}/{f['id']}/{p['label']}: "
+                    f"cell runtimes {cell_runtimes}, expected {want_runtimes}"
+                )
+                bad = 1
             kinds = [c["outcome"]["kind"] for c in p["cells"]]
-            if len(kinds) != len(want_runtimes) or "skipped" in kinds:
+            if "skipped" in kinds:
                 print(f"FAIL: {name}/{f['id']}/{p['label']}: cells {kinds}"); bad = 1
             total += sum(k != "skipped" for k in kinds)
 if total != 21:
