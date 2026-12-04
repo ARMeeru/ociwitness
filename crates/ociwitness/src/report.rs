@@ -62,8 +62,14 @@ pub struct FixtureReport {
     /// Fixture failed a pre-run check or did not parse. Not run on any runtime;
     /// rendered apart from the outcome table, and makes the exit code non-zero.
     pub invalid: Option<String>,
-    /// One run per runtime, in runtime order; empty when skipped or invalid.
+    /// One run per runtime; empty when skipped or invalid.
     pub runs: Vec<RunRecord>,
+}
+
+impl FixtureReport {
+    fn run_for_runtime(&self, runtime: &str) -> Option<&RunRecord> {
+        self.runs.iter().find(|run| run.runtime == runtime)
+    }
 }
 
 impl ReportData {
@@ -86,14 +92,14 @@ pub struct ReportData {
     pub leftovers: Vec<String>,
 }
 
-/// The cell shown for probe `i` under runtime `r`.
-fn cell_outcome(f: &FixtureReport, r: usize, i: usize) -> Outcome {
+/// The cell shown for probe `i` in this run.
+fn cell_outcome(f: &FixtureReport, run: Option<&RunRecord>, i: usize) -> Outcome {
     if let Some(reason) = &f.skip {
         return Outcome::Skipped {
             reason: reason.clone(),
         };
     }
-    match f.runs.get(r) {
+    match run {
         Some(run) => {
             if let Some(reason) = &run.skip {
                 Outcome::Skipped {
@@ -112,10 +118,10 @@ fn cell_outcome(f: &FixtureReport, r: usize, i: usize) -> Outcome {
 /// A row differs when its measured cells do not all give the same answer.
 /// Compares outcome kind plus errno number, not display text, so two different
 /// errnos that render alike still count as a difference.
-fn row_differs(f: &FixtureReport, i: usize, n_runtimes: usize) -> bool {
+fn row_differs(f: &FixtureReport, i: usize, runtimes: &[RuntimeReport]) -> bool {
     let mut seen: Vec<(&'static str, Option<i32>)> = Vec::new();
-    for r in 0..n_runtimes {
-        let o = cell_outcome(f, r, i);
+    for rt in runtimes {
+        let o = cell_outcome(f, f.run_for_runtime(&rt.name), i);
         if o.is_measured() {
             let k = o.diff_key();
             if !seen.contains(&k) {
@@ -214,29 +220,24 @@ pub fn render_markdown(data: &ReportData) -> String {
         // Rows.
         let mut any_covered = false;
         for (i, label) in f.labels.iter().enumerate() {
-            let covered_rts: Vec<&str> = data
-                .runtimes
-                .iter()
-                .enumerate()
-                .filter(|(r, _)| {
-                    f.runs
-                        .get(*r)
-                        .map(|run| run.covered.get(i).copied().unwrap_or(false))
-                        .unwrap_or(false)
-                })
-                .map(|(_, rt)| rt.name.as_str())
-                .collect();
-            let mark = if covered_rts.is_empty() {
-                ""
-            } else {
+            let covered = data.runtimes.iter().any(|rt| {
+                f.run_for_runtime(&rt.name)
+                    .and_then(|run| run.covered.get(i))
+                    .copied()
+                    .unwrap_or(false)
+            });
+            let mark = if covered {
                 any_covered = true;
                 " †"
+            } else {
+                ""
             };
             s.push_str(&format!("| {label}{mark} |"));
-            for r in 0..n {
-                s.push_str(&format!(" {} |", cell_outcome(f, r, i).display()));
+            for rt in &data.runtimes {
+                let run = f.run_for_runtime(&rt.name);
+                s.push_str(&format!(" {} |", cell_outcome(f, run, i).display()));
             }
-            let differs = if row_differs(f, i, n) {
+            let differs = if row_differs(f, i, &data.runtimes) {
                 " <- differs"
             } else {
                 ""
@@ -309,14 +310,14 @@ pub fn render_json(data: &ReportData) -> Value {
                     };
                     let cells: Vec<Value> = runtimes
                         .iter()
-                        .enumerate()
-                        .map(|(r, rt)| {
-                            let outcome = cell_outcome(f, r, i);
-                            let run = f.runs.get(r);
+                        .map(|rt| {
+                            let run = f.run_for_runtime(&rt.name);
+                            let outcome = cell_outcome(f, run, i);
                             // A skipped run never happened: nothing to read.
                             let ran = run.filter(|run| run.skip.is_none());
                             json!({
                                 "runtime": rt.name,
+                                "run_runtime": run.map(|run| run.runtime.clone()),
                                 "outcome": outcome.to_json(),
                                 "covered_by_builtin": run.and_then(|run| run.covered.get(i).copied()).unwrap_or(false),
                                 "config_sha256": run.map(|run| run.config_sha256.clone()),
@@ -541,6 +542,7 @@ mod tests {
 
     #[test]
     fn differs_on_two_unmapped_errnos() {
+        let runtimes = data(vec![]).runtimes;
         // Both render as "error (errno N)" but with different N: must differ.
         let f = fixture(vec![
             run(
@@ -560,7 +562,7 @@ mod tests {
                 vec![false],
             ),
         ]);
-        assert!(row_differs(&f, 0, 2));
+        assert!(row_differs(&f, 0, &runtimes));
         // Same errno, different name text: must NOT differ.
         let f = fixture(vec![
             run(
@@ -580,7 +582,7 @@ mod tests {
                 vec![false],
             ),
         ]);
-        assert!(!row_differs(&f, 0, 2));
+        assert!(!row_differs(&f, 0, &runtimes));
     }
 
     #[test]
@@ -600,9 +602,10 @@ mod tests {
                 vec![true, true],
             ),
         ]);
-        assert!(row_differs(&f, 0, 2));
-        assert!(!row_differs(&f, 1, 2));
-        let md = render_markdown(&data(vec![f]));
+        let d = data(vec![f]);
+        assert!(row_differs(&d.fixtures[0], 0, &d.runtimes));
+        assert!(!row_differs(&d.fixtures[0], 1, &d.runtimes));
+        let md = render_markdown(&d);
         assert!(
             md.contains("| mknod b 8:0 † | denied (EPERM) | allowed |  <- differs |"),
             "{md}"
@@ -636,8 +639,9 @@ mod tests {
                 ..run("youki", vec![], vec![])
             },
         ]);
-        assert!(!row_differs(&f, 0, 2));
-        let md = render_markdown(&data(vec![f]));
+        let d = data(vec![f]);
+        assert!(!row_differs(&d.fixtures[0], 0, &d.runtimes));
+        let md = render_markdown(&d);
         assert!(md.contains("skipped: probe self-test failed"));
     }
 
@@ -672,6 +676,38 @@ mod tests {
         ]);
         let md = render_markdown(&data(vec![f]));
         assert!(md.contains("rules:   allow a *:* rwm, deny b 8:0 m"));
+    }
+
+    #[test]
+    fn reports_match_reordered_runs_to_runtime_columns() {
+        let d = data(vec![fixture(vec![
+            run(
+                "youki",
+                vec![
+                    Outcome::Allowed { errno: None },
+                    Outcome::Allowed { errno: None },
+                ],
+                vec![false, false],
+            ),
+            run(
+                "runc",
+                vec![Outcome::Denied, Outcome::Allowed { errno: None }],
+                vec![false, false],
+            ),
+        ])]);
+        let j = render_json(&d);
+        let cells = &j["fixtures"][0]["probes"][0]["cells"];
+        assert_eq!(cells[0]["runtime"], "runc");
+        assert_eq!(cells[0]["outcome"]["outcome"], "denied (EPERM)");
+        assert_eq!(cells[0]["run_runtime"], "runc");
+        assert_eq!(cells[0]["artifact_dir"], "runs/x/runc");
+        assert_eq!(cells[1]["runtime"], "youki");
+        assert_eq!(cells[1]["outcome"]["outcome"], "allowed");
+        assert_eq!(cells[1]["run_runtime"], "youki");
+        assert_eq!(cells[1]["artifact_dir"], "runs/x/youki");
+
+        let md = render_markdown(&d);
+        assert!(md.contains("| mknod b 8:0 | denied (EPERM) | allowed |  <- differs |"));
     }
 
     #[test]

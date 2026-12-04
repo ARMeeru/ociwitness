@@ -177,7 +177,7 @@ for path, name in zip(sys.argv[1:], ["bundled", "extra"]):
             print(f"FAIL: {name}/{f['id']}: not measured (invalid={f.get('invalid')!r} skip={f.get('skip')!r})"); bad = 1
             continue
         for p in f["probes"]:
-            cell_runtimes = [c["runtime"] for c in p["cells"]]
+            cell_runtimes = [c.get("run_runtime") for c in p["cells"]]
             if cell_runtimes != want_runtimes:
                 print(
                     f"FAIL: {name}/{f['id']}/{p['label']}: "
