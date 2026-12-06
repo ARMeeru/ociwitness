@@ -330,16 +330,16 @@ fn self_test(ctx: &mut Ctx, rt: &Runtime, ri: usize, major: u32) -> Result<SelfT
     })
 }
 
-/// Push a finished run. On Ctrl-C during the run, return Ok(true) so the caller
-/// keeps the runs that already finished this fixture; other errors propagate.
-fn keep_run<T>(runs: &mut Vec<T>, result: Result<T>) -> Result<bool> {
+/// Push a finished run. On an error during the run, hand the error back so the
+/// caller keeps the runs that already finished this fixture, records why it
+/// stopped, and only then returns the error.
+fn keep_run<T>(runs: &mut Vec<T>, result: Result<T>) -> Option<anyhow::Error> {
     match result {
         Ok(run) => {
             runs.push(run);
-            Ok(false)
+            None
         }
-        Err(e) if e.is::<runtime::Interrupted>() => Ok(true),
-        Err(e) => Err(e),
+        Err(e) => Some(e),
     }
 }
 
@@ -359,6 +359,7 @@ fn skipped_fixture(f: &Fixture, reason: String) -> FixtureReport {
         labels,
         skip: Some(reason),
         invalid: None,
+        stopped: None,
         runs: vec![],
     }
 }
@@ -373,6 +374,7 @@ fn invalid_fixture(f: &Fixture, reason: String) -> FixtureReport {
         labels,
         skip: None,
         invalid: Some(reason),
+        stopped: None,
         runs: vec![],
     }
 }
@@ -458,6 +460,7 @@ fn execute(
                 invalid: Some(format!(
                     "fixture id `{id}` is invalid (must match [A-Za-z0-9_.+-]+ and not start with self-test-)"
                 )),
+                stopped: None,
                 runs: vec![],
             });
             continue;
@@ -476,6 +479,7 @@ fn execute(
                     labels: vec![],
                     skip: None,
                     invalid: Some(format!("{e:#}")),
+                    stopped: None,
                     runs: vec![],
                 });
                 continue;
@@ -511,11 +515,12 @@ fn execute(
         let declared = spec::declared_devices(&bundle.config);
 
         let mut runs = Vec::new();
-        let mut interrupted = false;
+        // Set when the loop ends early; recorded on the fixture, then returned.
+        let mut stopped: Option<anyhow::Error> = None;
         for (ri, rt) in runtimes.iter().enumerate() {
             if ctx.interrupt.load(Ordering::SeqCst) {
                 // Keep the runs already finished for this fixture.
-                interrupted = true;
+                stopped = Some(runtime::Interrupted.into());
                 break;
             }
             let st_passed = self_tests
@@ -544,8 +549,9 @@ fn execute(
                 .iter()
                 .map(|p| coverage::is_covered(&kind, &ver, p, &declared))
                 .collect();
-            if keep_run(&mut runs, run_one(ctx, rt, &f, &bundle, fi, ri, covered))? {
-                interrupted = true;
+            // The error text does not say which runtime it came from.
+            if let Some(e) = keep_run(&mut runs, run_one(ctx, rt, &f, &bundle, fi, ri, covered)) {
+                stopped = Some(e.context(format!("runtime {}", rt.name)));
                 break;
             }
         }
@@ -557,10 +563,11 @@ fn execute(
             labels,
             skip: None,
             invalid: None,
+            stopped: stopped.as_ref().map(|e| format!("{e:#}")),
             runs,
         });
-        if interrupted {
-            return Err(runtime::Interrupted.into());
+        if let Some(e) = stopped {
+            return Err(e);
         }
     }
     Ok(())
@@ -897,18 +904,22 @@ mod tests {
     #[test]
     fn interrupt_during_a_run_keeps_finished_runs() {
         let mut runs = vec!["runc"];
-        assert!(!keep_run(&mut runs, Ok("crun")).unwrap());
+        assert!(keep_run(&mut runs, Ok("crun")).is_none());
         // Interrupted mid-call: earlier runs stay, the caller is told to stop.
         let interrupted: Result<&str> = Err(runtime::Interrupted.into());
-        assert!(keep_run(&mut runs, interrupted).unwrap());
+        let e = keep_run(&mut runs, interrupted).unwrap();
+        assert!(e.is::<runtime::Interrupted>(), "{e:#}");
         assert_eq!(runs, vec!["runc", "crun"]);
         // Wrapped in context, still an interrupt.
         let wrapped: Result<&str> =
             Err(anyhow::Error::from(runtime::Interrupted).context("runtime youki: start"));
-        assert!(keep_run(&mut runs, wrapped).unwrap());
-        // Any other error propagates.
-        assert!(keep_run(&mut runs, Err(anyhow::anyhow!("spawn failed"))).is_err());
-        assert_eq!(runs.len(), 2);
+        let e = keep_run(&mut runs, wrapped).unwrap();
+        assert!(e.is::<runtime::Interrupted>(), "{e:#}");
+        // Any other error is handed back the same way, not pushed, so the
+        // caller can record the finished runs before it returns the error.
+        let e = keep_run(&mut runs, Err(anyhow::anyhow!("spawn failed"))).unwrap();
+        assert_eq!(e.to_string(), "spawn failed");
+        assert_eq!(runs, vec!["runc", "crun"]);
     }
 
     #[test]
@@ -1142,5 +1153,143 @@ mod tests {
             &f.probes[0],
             &declared
         ));
+    }
+
+    const ALLOWED: &str = "{\"probe\":0,\"ok\":true}\n{\"done\":1}\n";
+    const DENIED: &str =
+        "{\"probe\":0,\"ok\":false,\"errno\":1,\"name\":\"EPERM\"}\n{\"done\":1}\n";
+
+    /// What `execute` needs to run one fixture, `open-null`, on two fake
+    /// runtimes without root: the work dir, the cgroup parent and --out are
+    /// under `base`, and the host is reported as cgroup v2. Both runtimes pass
+    /// the self-test.
+    fn fake_run(base: &Path) -> (Ctx, RunArgs, Vec<Runtime>, ReportData) {
+        let workdir = base.join("work");
+        let fixtures_dir = base.join("fixtures");
+        std::fs::create_dir_all(&fixtures_dir).unwrap();
+        std::fs::write(
+            fixtures_dir.join("open-null.toml"),
+            "title = \"t\"\n[[probe]]\nopen = \"/dev/null\"\n",
+        )
+        .unwrap();
+        let runtimes = ["first", "second"]
+            .iter()
+            .map(|name| {
+                let state_dir = workdir.join("state").join(name);
+                // The fake answers per fixture, named by the bundle directory.
+                for (leg, result) in [("allow", ALLOWED), ("deny", DENIED)] {
+                    crate::testutil::write_file(
+                        &state_dir,
+                        &format!("results-template-self-test-{leg}.jsonl"),
+                        result,
+                    );
+                }
+                Runtime {
+                    name: (*name).into(),
+                    path: crate::testutil::fake_runtime(),
+                    version: "fake runtime 1.0".into(),
+                    sha256: String::new(),
+                    state_dir,
+                }
+            })
+            .collect();
+        let ctx = Ctx {
+            workdir: workdir.clone(),
+            run_id: "test".into(),
+            out_dir: base.join("out"),
+            probe_bin: PathBuf::from("/bin/true"),
+            timeout: Duration::from_secs(5),
+            interrupt: Arc::new(AtomicBool::new(false)),
+            cleanup: CleanupState {
+                workdir,
+                cgroup_parent: base.join("cgroup-parent"),
+                containers: vec![],
+            },
+        };
+        let args = RunArgs {
+            fixtures_dir,
+            runtimes: vec![],
+            out: ctx.out_dir.clone(),
+            probe: None,
+            timeout: 5,
+        };
+        let data = ReportData {
+            tool_version: String::new(),
+            run_id: "test".into(),
+            started_at: String::new(),
+            finished_at: String::new(),
+            interrupted: false,
+            host: host::HostInfo {
+                kernel: String::new(),
+                cgroup_version: host::CgroupVersion::V2,
+                cgroup_driver: "cgroupfs".into(),
+                selinux: String::new(),
+            },
+            probe: ProbeInfo {
+                path: String::new(),
+                version: String::new(),
+                sha256: String::new(),
+            },
+            runtimes: vec![],
+            fixtures: vec![],
+            leftovers: vec![],
+        };
+        (ctx, args, runtimes, data)
+    }
+
+    /// Put a file where a cell's artifact directory goes, so `run_cell` fails
+    /// before it calls the runtime.
+    fn block_artifact_dir(ctx: &Ctx, fixture_id: &str, runtime: &str) {
+        let blocked = ctx.artifact_dir(fixture_id, runtime);
+        std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        std::fs::write(&blocked, "").unwrap();
+    }
+
+    #[test]
+    fn error_in_a_later_runtime_keeps_finished_runs_in_the_report() {
+        let base = std::env::temp_dir().join(format!("ow-execute-{}", now_nanos()));
+        std::fs::create_dir_all(&base).unwrap();
+        let (mut ctx, args, runtimes, mut data) = fake_run(&base);
+        crate::testutil::write_file(
+            &runtimes[0].state_dir,
+            "results-template-open-null.jsonl",
+            DENIED,
+        );
+        block_artifact_dir(&ctx, "open-null", "second");
+
+        let result = execute(&mut ctx, &args, &runtimes, &mut data);
+
+        // Still an operational error, not an interrupt: the run exits 1.
+        let err = result.unwrap_err();
+        assert!(!err.is::<runtime::Interrupted>(), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("create artifact dir"),
+            "{err:#}"
+        );
+        let md = report::render_markdown(&data);
+        assert!(
+            md.contains("## fixture: open-null"),
+            "fixture dropped from the report:\n{md}"
+        );
+        // The run that finished is still measured; the failing runtime is not.
+        assert!(md.contains("| denied (EPERM) | skipped: not run |"), "{md}");
+        // Why it stopped, above the table, naming the runtime.
+        let stopped = md.find("stopped: ").expect("no stopped line");
+        let line = md[stopped..].lines().next().unwrap();
+        assert!(md.find("| probe |").unwrap() > stopped, "{md}");
+        assert!(
+            line.starts_with("stopped: runtime second: create artifact dir"),
+            "{line}"
+        );
+        let j = report::render_json(&data);
+        let fixture = &j["fixtures"][0];
+        let cells = &fixture["probes"][0]["cells"];
+        assert_eq!(cells[0]["outcome"]["outcome"], json!("denied (EPERM)"));
+        assert_eq!(cells[1]["outcome"]["outcome"], json!("skipped: not run"));
+        assert_eq!(
+            fixture["stopped"],
+            json!(line.strip_prefix("stopped: ").unwrap())
+        );
+        std::fs::remove_dir_all(&base).ok();
     }
 }
