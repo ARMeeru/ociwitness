@@ -29,10 +29,18 @@ case "$CMD" in
     if [[ -f "$ROOT/start-fail" ]]; then echo "start failed" >&2; exit 1; fi
     if [[ -f "$ROOT/start-kill" ]]; then kill -KILL $$; fi
     B=$(cat "$ROOT/$ID.bundle" 2>/dev/null)
-    if [[ -n "$B" && -f "$ROOT/results-template.jsonl" ]]; then
+    # A template named for the fixture (results-template-<fixture id>.jsonl, the
+    # bundle directory's name) overrides the shared one, so one runtime can give
+    # the two self-test legs different answers.
+    T="results-template.jsonl"
+    if [[ -n "$B" ]]; then
+      F="results-template-$(basename "$B").jsonl"
+      [[ -f "$ROOT/$F" ]] && T="$F"
+    fi
+    if [[ -n "$B" && -f "$ROOT/$T" ]]; then
       OUT=$(python3 -c "import json;c=json.load(open('$B/config.json'));print([m['source'] for m in c.get('mounts',[]) if m.get('destination')=='/ociwitness/out'][0])")
       mkdir -p "$OUT"
-      cp "$ROOT/results-template.jsonl" "$OUT/results.jsonl"
+      cp "$ROOT/$T" "$OUT/results.jsonl"
     fi
     ;;
   state)

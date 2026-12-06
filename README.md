@@ -74,7 +74,7 @@ Each cell holds exactly one of these:
 | `error (ERRNO)` | Any other errno, such as EACCES from SELinux or ENOENT for a missing node. |
 | `timeout` | A runtime call or the probe process ran past its time limit. |
 | `killed (SIGNAL)` | The runtime itself was terminated by a signal during `create`, `start` or `state`: a crash, not an answer about the config. |
-| `skipped: REASON` | The host lacks a prerequisite, such as cgroup v2, or the probe self-test failed on that runtime. Nothing in the cell was measured. |
+| `skipped: REASON` | The host lacks a prerequisite, such as cgroup v2, the probe self-test failed on that runtime, or the run stopped early (Ctrl-C or a tool error) before the cell was measured. An early stop shows `skipped: not run`, and the report says why above the table. Nothing in the cell was measured. |
 
 ## Safety
 

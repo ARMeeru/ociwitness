@@ -62,7 +62,11 @@ pub struct FixtureReport {
     /// Fixture failed a pre-run check or did not parse. Not run on any runtime;
     /// rendered apart from the outcome table, and makes the exit code non-zero.
     pub invalid: Option<String>,
-    /// One run per runtime; empty when skipped or invalid.
+    /// The fixture stopped before every runtime ran: Ctrl-C, or an operational
+    /// error (its text). Rendered above the table; a runtime without a run
+    /// shows as `skipped: not run`.
+    pub stopped: Option<String>,
+    /// The runs that finished, one per runtime; empty when skipped or invalid.
     pub runs: Vec<RunRecord>,
 }
 
@@ -199,6 +203,9 @@ pub fn render_markdown(data: &ReportData) -> String {
         }
         if let Some(reason) = &f.skip {
             s.push_str(&format!("skipped: {reason}\n\n"));
+        }
+        if let Some(reason) = &f.stopped {
+            s.push_str(&format!("stopped: {reason}\n\n"));
         }
 
         // Header.
@@ -348,6 +355,7 @@ pub fn render_json(data: &ReportData) -> Value {
                 "rules": f.rules,
                 "skip": f.skip,
                 "invalid": f.invalid,
+                "stopped": f.stopped,
                 "probes": probes,
             })
         })
@@ -450,6 +458,7 @@ mod tests {
             labels: vec!["mknod b 8:0".into(), "mknod b 8:1".into()],
             skip: None,
             invalid: None,
+            stopped: None,
             runs,
         }
     }
