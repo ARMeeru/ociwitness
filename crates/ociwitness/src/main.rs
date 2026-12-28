@@ -25,7 +25,7 @@ use serde_json::json;
 use cell::{Outcome, RunRecord};
 use cleanup::CleanupState;
 use fixture::{CgroupReq, Fixture};
-use report::{FixtureReport, ProbeInfo, ReportData, RuntimeReport, SelfTestInfo};
+use report::{FixtureReport, FixtureStop, ProbeInfo, ReportData, RuntimeReport, SelfTestInfo};
 use runtime::Runtime;
 
 #[derive(Parser)]
@@ -516,11 +516,11 @@ fn execute(
 
         let mut runs = Vec::new();
         // Set when the loop ends early; recorded on the fixture, then returned.
-        let mut stopped: Option<anyhow::Error> = None;
+        let mut stopped = None;
         for (ri, rt) in runtimes.iter().enumerate() {
             if ctx.interrupt.load(Ordering::SeqCst) {
                 // Keep the runs already finished for this fixture.
-                stopped = Some(runtime::Interrupted.into());
+                stopped = Some((None, runtime::Interrupted.into()));
                 break;
             }
             let st_passed = self_tests
@@ -549,9 +549,9 @@ fn execute(
                 .iter()
                 .map(|p| coverage::is_covered(&kind, &ver, p, &declared))
                 .collect();
-            // The error text does not say which runtime it came from.
             if let Some(e) = keep_run(&mut runs, run_one(ctx, rt, &f, &bundle, fi, ri, covered)) {
-                stopped = Some(e.context(format!("runtime {}", rt.name)));
+                let failed_runtime = (!e.is::<runtime::Interrupted>()).then_some(rt.name.as_str());
+                stopped = Some((failed_runtime, e.context(format!("runtime {}", rt.name))));
                 break;
             }
         }
@@ -563,10 +563,13 @@ fn execute(
             labels,
             skip: None,
             invalid: None,
-            stopped: stopped.as_ref().map(|e| format!("{e:#}")),
+            stopped: stopped.as_ref().map(|(failed_runtime, e)| FixtureStop {
+                reason: format!("{e:#}"),
+                failed_runtime: failed_runtime.map(str::to_owned),
+            }),
             runs,
         });
-        if let Some(e) = stopped {
+        if let Some((_, e)) = stopped {
             return Err(e);
         }
     }
@@ -1159,9 +1162,9 @@ mod tests {
     const DENIED: &str =
         "{\"probe\":0,\"ok\":false,\"errno\":1,\"name\":\"EPERM\"}\n{\"done\":1}\n";
 
-    /// What `execute` needs to run one fixture, `open-null`, on two fake
+    /// What `execute` needs to run one fixture, `open-null`, on four fake
     /// runtimes without root: the work dir, the cgroup parent and --out are
-    /// under `base`, and the host is reported as cgroup v2. Both runtimes pass
+    /// under `base`, and the host is reported as cgroup v2. All runtimes pass
     /// the self-test.
     fn fake_run(base: &Path) -> (Ctx, RunArgs, Vec<Runtime>, ReportData) {
         let workdir = base.join("work");
@@ -1172,7 +1175,7 @@ mod tests {
             "title = \"t\"\n[[probe]]\nopen = \"/dev/null\"\n",
         )
         .unwrap();
-        let runtimes = ["first", "second"]
+        let runtimes = ["first", "second", "third", "fourth"]
             .iter()
             .map(|name| {
                 let state_dir = workdir.join("state").join(name);
@@ -1250,46 +1253,74 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ow-execute-{}", now_nanos()));
         std::fs::create_dir_all(&base).unwrap();
         let (mut ctx, args, runtimes, mut data) = fake_run(&base);
-        crate::testutil::write_file(
-            &runtimes[0].state_dir,
-            "results-template-open-null.jsonl",
-            DENIED,
-        );
-        block_artifact_dir(&ctx, "open-null", "second");
+        for (rt, result) in runtimes.iter().zip([DENIED, ALLOWED]) {
+            crate::testutil::write_file(&rt.state_dir, "results-template-open-null.jsonl", result);
+        }
+        block_artifact_dir(&ctx, "open-null", "third");
 
         let result = execute(&mut ctx, &args, &runtimes, &mut data);
 
         // Still an operational error, not an interrupt: the run exits 1.
         let err = result.unwrap_err();
         assert!(!err.is::<runtime::Interrupted>(), "{err:#}");
+        let reason = format!("{err:#}");
         assert!(
-            format!("{err:#}").contains("create artifact dir"),
-            "{err:#}"
+            reason.starts_with("runtime third: create artifact dir"),
+            "{reason}"
         );
         let md = report::render_markdown(&data);
+        let j = report::render_json(&data);
+        let fourth_ran = ctx.artifact_dir("open-null", "fourth").exists();
+        std::fs::remove_dir_all(&base).ok();
+        assert!(!fourth_ran);
+
         assert!(
             md.contains("## fixture: open-null"),
             "fixture dropped from the report:\n{md}"
         );
-        // The run that finished is still measured; the failing runtime is not.
-        assert!(md.contains("| denied (EPERM) | skipped: not run |"), "{md}");
-        // Why it stopped, above the table, naming the runtime.
-        let stopped = md.find("stopped: ").expect("no stopped line");
-        let line = md[stopped..].lines().next().unwrap();
+        let stopped = md
+            .find(&format!("stopped: {reason}\n"))
+            .expect("no stopped line with the runtime error");
         assert!(md.find("| probe |").unwrap() > stopped, "{md}");
         assert!(
-            line.starts_with("stopped: runtime second: create artifact dir"),
-            "{line}"
+            md.contains("| denied (EPERM) | allowed |"),
+            "completed runs missing from the table:\n{md}"
         );
-        let j = report::render_json(&data);
+        assert!(
+            md.contains(&format!(
+                "| denied (EPERM) | allowed | skipped: {reason} | skipped: not run |"
+            )),
+            "{md}"
+        );
+
         let fixture = &j["fixtures"][0];
-        let cells = &fixture["probes"][0]["cells"];
+        assert_eq!(fixture["id"], "open-null");
+        assert_eq!(fixture["stopped"], reason);
+        let cells = fixture["probes"][0]["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 4);
         assert_eq!(cells[0]["outcome"]["outcome"], json!("denied (EPERM)"));
-        assert_eq!(cells[1]["outcome"]["outcome"], json!("skipped: not run"));
+        assert_eq!(cells[1]["outcome"]["outcome"], json!("allowed"));
         assert_eq!(
-            fixture["stopped"],
-            json!(line.strip_prefix("stopped: ").unwrap())
+            cells[2]["outcome"],
+            json!({"kind": "skipped", "outcome": format!("skipped: {reason}"), "reason": reason})
         );
-        std::fs::remove_dir_all(&base).ok();
+        assert_eq!(
+            cells[3]["outcome"],
+            json!({"kind": "skipped", "outcome": "skipped: not run", "reason": "not run"})
+        );
+        for (cell, rt) in cells.iter().zip(&runtimes) {
+            assert_eq!(cell["runtime"], rt.name);
+        }
+        for (cell, rt) in cells[..2].iter().zip(&runtimes) {
+            assert_eq!(cell["run_runtime"], rt.name);
+            assert_eq!(
+                cell["artifact_dir"],
+                ctx.artifact_dir("open-null", &rt.name).to_str().unwrap()
+            );
+        }
+        for cell in &cells[2..] {
+            assert!(cell["run_runtime"].is_null());
+            assert!(cell["artifact_dir"].is_null());
+        }
     }
 }

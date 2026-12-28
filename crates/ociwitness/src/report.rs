@@ -51,6 +51,12 @@ pub struct RuntimeReport {
     pub self_test: Option<SelfTestInfo>,
 }
 
+/// Why the fixture stopped early. An operational error belongs to one runtime.
+pub struct FixtureStop {
+    pub reason: String,
+    pub failed_runtime: Option<String>,
+}
+
 pub struct FixtureReport {
     pub id: String,
     pub title: String,
@@ -62,10 +68,7 @@ pub struct FixtureReport {
     /// Fixture failed a pre-run check or did not parse. Not run on any runtime;
     /// rendered apart from the outcome table, and makes the exit code non-zero.
     pub invalid: Option<String>,
-    /// The fixture stopped before every runtime ran: Ctrl-C, or an operational
-    /// error (its text). Rendered above the table; a runtime without a run
-    /// shows as `skipped: not run`.
-    pub stopped: Option<String>,
+    pub stopped: Option<FixtureStop>,
     /// The runs that finished, one per runtime; empty when skipped or invalid.
     pub runs: Vec<RunRecord>,
 }
@@ -96,8 +99,8 @@ pub struct ReportData {
     pub leftovers: Vec<String>,
 }
 
-/// The cell shown for probe `i` in this run.
-fn cell_outcome(f: &FixtureReport, run: Option<&RunRecord>, i: usize) -> Outcome {
+/// The cell shown for probe `i` on this runtime.
+fn cell_outcome(f: &FixtureReport, runtime: &str, run: Option<&RunRecord>, i: usize) -> Outcome {
     if let Some(reason) = &f.skip {
         return Outcome::Skipped {
             reason: reason.clone(),
@@ -114,7 +117,12 @@ fn cell_outcome(f: &FixtureReport, run: Option<&RunRecord>, i: usize) -> Outcome
             }
         }
         None => Outcome::Skipped {
-            reason: "not run".into(),
+            reason: f
+                .stopped
+                .as_ref()
+                .filter(|stop| stop.failed_runtime.as_deref() == Some(runtime))
+                .map_or("not run", |stop| stop.reason.as_str())
+                .to_owned(),
         },
     }
 }
@@ -125,7 +133,7 @@ fn cell_outcome(f: &FixtureReport, run: Option<&RunRecord>, i: usize) -> Outcome
 fn row_differs(f: &FixtureReport, i: usize, runtimes: &[RuntimeReport]) -> bool {
     let mut seen: Vec<(&'static str, Option<i32>)> = Vec::new();
     for rt in runtimes {
-        let o = cell_outcome(f, f.run_for_runtime(&rt.name), i);
+        let o = cell_outcome(f, &rt.name, f.run_for_runtime(&rt.name), i);
         if o.is_measured() {
             let k = o.diff_key();
             if !seen.contains(&k) {
@@ -204,8 +212,8 @@ pub fn render_markdown(data: &ReportData) -> String {
         if let Some(reason) = &f.skip {
             s.push_str(&format!("skipped: {reason}\n\n"));
         }
-        if let Some(reason) = &f.stopped {
-            s.push_str(&format!("stopped: {reason}\n\n"));
+        if let Some(stop) = &f.stopped {
+            s.push_str(&format!("stopped: {}\n\n", stop.reason));
         }
 
         // Header.
@@ -242,7 +250,11 @@ pub fn render_markdown(data: &ReportData) -> String {
             s.push_str(&format!("| {label}{mark} |"));
             for rt in &data.runtimes {
                 let run = f.run_for_runtime(&rt.name);
-                s.push_str(&format!(" {} |", cell_outcome(f, run, i).display()));
+                let cell = cell_outcome(f, &rt.name, run, i)
+                    .display()
+                    .replace('|', "\\|")
+                    .replace(['\r', '\n'], " ");
+                s.push_str(&format!(" {cell} |"));
             }
             let differs = if row_differs(f, i, &data.runtimes) {
                 " <- differs"
@@ -319,7 +331,7 @@ pub fn render_json(data: &ReportData) -> Value {
                         .iter()
                         .map(|rt| {
                             let run = f.run_for_runtime(&rt.name);
-                            let outcome = cell_outcome(f, run, i);
+                            let outcome = cell_outcome(f, &rt.name, run, i);
                             // A skipped run never happened: nothing to read.
                             let ran = run.filter(|run| run.skip.is_none());
                             json!({
@@ -355,7 +367,7 @@ pub fn render_json(data: &ReportData) -> Value {
                 "rules": f.rules,
                 "skip": f.skip,
                 "invalid": f.invalid,
-                "stopped": f.stopped,
+                "stopped": f.stopped.as_ref().map(|stop| &stop.reason),
                 "probes": probes,
             })
         })
