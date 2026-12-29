@@ -117,9 +117,12 @@ that fails one is not run on any runtime, and the report says why.
 ## Rules the runtimes add
 
 All three runtimes add built-in allow rules: `c *:* m`, `b *:* m`, `c 1:3`, `1:5`, `1:7`, `1:8`,
-`1:9`, `5:0`, `5:2`, `136:*` and `10:200` (tun/tap) in runc 1.5.3, youki 0.8.0 and crun 1.31,
-plus `c 5:1` in youki and crun. runc and youki append them after the fixture's rules; crun puts
-them first in a filter where the first match wins. A probe on a device these rules cover still
+`1:9`, `5:0`, `5:2`, `136:*` and `10:200` (tun/tap), plus `c 5:1` in youki and crun.
+These lists were checked against runc 1.5.3 and 1.6.1, youki 0.8.0 and 0.9.0, and crun 1.31
+and 1.32. Other versions show `no verified list` in the report.
+
+runc and youki append their defaults after the fixture's rules. crun puts its defaults
+first in a filter where the first match wins. A probe on a device these rules cover still
 runs, but its row is marked "covered by a built-in allow rule", because the result may come from
 the runtime's defaults rather than the fixture's rules. The mknod fixture below is marked on
 purpose: whether an explicit deny survives `b *:* m` is the question it asks.

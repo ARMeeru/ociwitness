@@ -3,11 +3,11 @@
 //! the runtime's defaults rather than the fixture's rules, so its row is marked.
 //!
 //! Lists verified from source:
-//! - runc 1.5.3 `libcontainer/specconv/spec_linux.go` AllowedDevices; entries
-//!   with a path are dropped when linux.devices declares that path.
-//! - youki 0.8.0 `crates/libcgroups/src/common.rs` default_devices (as rwm rules)
-//!   plus default_allow_devices; always kept.
-//! - crun 1.31 `src/libcrun/cgroup-resources.c` default_devices; always kept.
+//! - runc 1.5.3 and 1.6.1 use AllowedDevices in `libcontainer/specconv/spec_linux.go`.
+//!   Entries with a path are dropped when linux.devices declares that path.
+//! - youki 0.8.0 and 0.9.0 keep default_devices (as rwm rules) and
+//!   default_allow_devices from `crates/libcgroups/src/common.rs`.
+//! - crun 1.31 and 1.32 keep default_devices from `src/libcrun/cgroup-resources.c`.
 //!
 //! Limit: lists are keyed by the kind and version parsed from `--version` and
 //! pinned to those versions; any other runtime or version gets no marking and
@@ -118,14 +118,12 @@ pub fn parse_kind_version(version_output: &str) -> Option<(String, String)> {
     None
 }
 
-/// The built-in allow list for a runtime, keyed on kind AND version. The lists
-/// are verified only for runc 1.5.3, youki 0.8.0 and crun 1.31; any other
-/// version gets no list (and the report says "no verified list").
+/// Only exact versions checked against the runtime source get a list.
 pub fn builtin_rules(kind: &str, version: &str) -> Option<&'static [BuiltinRule]> {
     match (kind, version) {
-        ("runc", "1.5.3") => Some(RUNC),
-        ("youki", "0.8.0") => Some(YOUKI),
-        ("crun", "1.31") => Some(CRUN),
+        ("runc", "1.5.3" | "1.6.1") => Some(RUNC),
+        ("youki", "0.8.0" | "0.9.0") => Some(YOUKI),
+        ("crun", "1.31" | "1.32") => Some(CRUN),
         _ => None,
     }
 }
@@ -213,15 +211,17 @@ mod tests {
         vec![(path.to_string(), typ, major, minor)]
     }
 
-    /// Test helper: map a runtime name to its verified version.
+    /// Both releases of each runtime have the same built-in rules.
     fn cov(rt: &str, p: &Probe, d: &[(String, char, u32, u32)]) -> bool {
-        let v = match rt {
-            "runc" => "1.5.3",
-            "youki" => "0.8.0",
-            "crun" => "1.31",
-            _ => "0.0.0",
+        let (old, new) = match rt {
+            "runc" => ("1.5.3", "1.6.1"),
+            "youki" => ("0.8.0", "0.9.0"),
+            "crun" => ("1.31", "1.32"),
+            _ => return is_covered(rt, "0.0.0", p, d),
         };
-        is_covered(rt, v, p, d)
+        let covered = is_covered(rt, new, p, d);
+        assert_eq!(covered, is_covered(rt, old, p, d), "{rt} {new} vs {old}");
+        covered
     }
 
     #[test]
