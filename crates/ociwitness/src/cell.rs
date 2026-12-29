@@ -374,8 +374,8 @@ pub fn run_cell(
     let mut outcomes = vec![Outcome::StartFailed; fixture.probes.len()];
     let mut probe_lines = Vec::new();
 
-    let call = |kind: &str, args: &[&str], calls: &mut Vec<CallRecord>| -> Result<CallRecord> {
-        let prefix = artifact_dir.join(kind);
+    let call = |stem: &str, args: &[&str], calls: &mut Vec<CallRecord>| -> Result<CallRecord> {
+        let prefix = artifact_dir.join(stem);
         let rec = invoke(
             &rt.path,
             Some(&rt.state_dir),
@@ -386,8 +386,8 @@ pub fn run_cell(
         )?;
         // Record artifact-relative output paths.
         let rec = CallRecord {
-            stdout: format!("{kind}.stdout"),
-            stderr: format!("{kind}.stderr"),
+            stdout: format!("{stem}.stdout"),
+            stderr: format!("{stem}.stderr"),
             ..rec
         };
         calls.push(rec.clone());
@@ -426,6 +426,7 @@ pub fn run_cell(
                     let deadline = Instant::now() + timeout;
                     let mut completed = None;
                     let mut no_done = Outcome::Timeout;
+                    let mut poll = 0;
                     let mut next_state = Instant::now() + Duration::from_millis(150);
                     let read_done = || {
                         let text = std::fs::read_to_string(&results_path).ok()?;
@@ -442,8 +443,9 @@ pub fn run_cell(
                         }
                         if Instant::now() >= next_state {
                             next_state = Instant::now() + Duration::from_millis(150);
-                            let st = call("state", &["state", id], &mut calls)?;
-                            let status = std::fs::read_to_string(artifact_dir.join("state.stdout"))
+                            poll += 1;
+                            let st = call(&format!("state-{poll}"), &["state", id], &mut calls)?;
+                            let status = std::fs::read_to_string(artifact_dir.join(&st.stdout))
                                 .ok()
                                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                                 .and_then(|v| v["status"].as_str().map(|s| s.to_string()));
@@ -842,6 +844,28 @@ mod tests {
             "should not wait the full timeout"
         );
         std::fs::remove_dir_all(&cf.base).ok();
+    }
+
+    #[test]
+    fn state_polls_keep_their_own_output() {
+        let cf = setup_cell("polls", None);
+        crate::testutil::touch(&cf.state_dir, "state-running-then-stopped");
+        let rec = run(&cf, Duration::from_secs(5));
+        let output = |name: &str| std::fs::read_to_string(cf.artifact_dir.join(name)).unwrap();
+        let polls: Vec<_> = rec
+            .calls
+            .iter()
+            .filter(|call| call.kind == "state")
+            .map(|call| (output(&call.stdout), output(&call.stderr)))
+            .collect();
+        std::fs::remove_dir_all(&cf.base).unwrap();
+
+        assert_eq!(polls.len(), 2);
+        assert_eq!(polls[0].0, "{\"status\":\"running\"}\n");
+        assert_eq!(polls[0].1, "first poll\n");
+        assert_eq!(polls[1].0, "{\"status\":\"stopped\"}\n");
+        assert_eq!(polls[1].1, "second poll\n");
+        assert_eq!(rec.outcomes, [Outcome::StartFailed, Outcome::StartFailed]);
     }
 
     #[test]

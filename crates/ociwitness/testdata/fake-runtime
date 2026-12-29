@@ -48,6 +48,17 @@ case "$CMD" in
     if [[ -f "$ROOT/state-fail" ]]; then exit 1; fi
     if [[ -f "$ROOT/state-hang" ]]; then exec sleep 30; fi
     if [[ -f "$ROOT/state-kill" ]]; then kill -KILL $$; fi
+    if [[ -f "$ROOT/state-running-then-stopped" ]]; then
+      if [[ ! -f "$ROOT/$ID.polled" ]]; then
+        : > "$ROOT/$ID.polled"
+        echo '{"status":"running"}'
+        echo "first poll" >&2
+      else
+        echo '{"status":"stopped"}'
+        echo "second poll" >&2
+      fi
+      exit 0
+    fi
     # Simulate the probe finishing (done line written, process exited) between
     # the tool's results read and this state call.
     B=$(cat "$ROOT/$ID.bundle" 2>/dev/null)
