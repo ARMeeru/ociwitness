@@ -1,79 +1,97 @@
 # ociwitness
 
-ociwitness runs the same OCI bundle on several container runtimes (runc, crun, youki and others)
-and reports, side by side, where they behave differently.
+ociwitness compares how OCI runtimes handle Linux device cgroup rules. It runs the same
+`mknod` and `open` probes on each runtime and records the results side by side. It leaves
+the question of spec compliance to the reader.
 
-It does not decide which runtime is right. Parts of the runtime spec have no settled answer to
-test against. youki-dev/youki#3911 is one case: for `linux.resources.devices` the spec says "The
-runtime MUST apply entries in the listed order", while runc folds the rules into a cgroup v1 style
-set, and the two models give different results for some configs. Before anyone can argue about the
-right behavior, they need to know what each runtime actually does, and ociwitness measures that.
+## Does an explicit mknod deny survive the runtime's defaults?
 
-`opencontainers/runtime-tools` checks one runtime against the spec, which needs an expected answer
-for every case. Each runtime's own integration tests check that runtime against its own
-expectations. ociwitness compares runtimes with each other and needs no expected answer.
+[This fixture](fixtures/devices/mknod-deny-under-allow-all.toml) gives the process
+`CAP_MKNOD`, allows all devices, then denies `mknod` for block device `8:0`. It tries
+`8:1` as a control. Both calls run in the same container on each runtime.
 
-## Building
+| Probe | runc 1.6.1 | crun 1.32 | youki 0.9.0 |
+|---|---|---|---|
+| `mknod b 8:0` | denied (EPERM) | allowed | allowed |
+| `mknod b 8:1` | allowed | allowed | allowed |
 
-```
+Only runc denied the first call. The second succeeded on all three, so the process could
+create a block device in each container. The dagger in the [full report](examples/report.md)
+marks both rows because all three runtimes add a built-in `b *:* m` allow rule.
+
+The report also covers two cases from [youki #3911](https://github.com/youki-dev/youki/issues/3911).
+When a rule denied `/dev/fuse` inside a wildcard allow, runc rejected the config at `create`.
+crun and youki started the container and denied the open. With a specific allow followed by
+a wildcard deny, runc allowed the open and the other two denied it.
+
+## Reproduce the report
+
+The sample comes from ociwitness 0.1.0 on an aarch64 VM running Linux 6.12.109 with
+cgroup v2, the cgroupfs driver and SELinux disabled. The report records the runtime
+paths, versions and SHA-256 hashes, the probe version and hash, and each runtime's
+self-test result.
+
+Use a disposable Linux VM with a writable cgroup v2 hierarchy and the cgroupfs driver.
+Install the runtimes you want to compare. The sample used Fedora's runc and crun packages
+and the youki 0.9.0 musl binary. The two wildcard fixtures skip if character major 3 is in
+use. The sample host had FUSE registered at `10:229`.
+
+Build from the repository root as your regular user with Rust and rustup. The probe runs
+inside a minimal rootfs without a dynamic loader, so it must be statically linked.
+The repository configures the musl linker for aarch64 and x86_64.
+
+```sh
 rustup target add "$(uname -m)-unknown-linux-musl"
-cargo build --release -p ociwitness
-cargo build --release -p ociwitness-probe --target "$(uname -m)-unknown-linux-musl"
+cargo build --locked --release -p ociwitness
+cargo build --locked --release -p ociwitness-probe --target "$(uname -m)-unknown-linux-musl"
 ```
 
-The probe runs inside a container whose rootfs holds nothing else, so it must be statically
-linked, and ociwitness refuses one that is not. Copy
-`target/<arch>-unknown-linux-musl/release/ociwitness-probe` next to the `ociwitness` binary, or
-pass its path with `--probe`.
+Run the following from the same directory as root. Adjust the runtime paths to match
+your installation. Use a new or empty output directory for each run. If you install the
+static probe next to the `ociwitness` binary, you can omit `--probe`.
 
-## Usage
-
-```
-sudo ociwitness run fixtures/devices/ \
+```sh
+./target/release/ociwitness run fixtures/devices/ \
+    --probe "target/$(uname -m)-unknown-linux-musl/release/ociwitness-probe" \
     --runtime runc=/usr/bin/runc \
     --runtime crun=/usr/bin/crun \
-    --runtime youki=/usr/local/bin/youki \
+    --runtime youki=/usr/bin/youki \
     --out results/
 ```
 
-Each fixture runs once on each runtime. The output is `report.md`, a markdown table for reading
-or pasting into an issue, and `results.json` with everything else, including each run's final
-`config.json` and the runtime's raw output. `--out` must be a new or empty directory, so results
-from different runs never mix.
+Check that each self-test says `pass` in `results/report.md`. To check the first two
+runc cells directly, read the probe output.
 
-This part of `report.md` comes from a run on cgroup v2 with the cgroupfs driver. youki was built
-from main at 92ea09d8, which reports 0.8.0 and has the same device cgroup code as the v0.8.0
-release:
+```sh
+cat results/runs/mknod-deny-under-allow-all/runc/results.jsonl
+```
 
-> rules: allow a \*:\* rwm, deny b 8:0 m
->
-> | probe | runc 1.5.3 | crun 1.31 | youki 0.8.0 |  |
-> |---|---|---|---|---|
-> | mknod b 8:0 † | denied (EPERM) | allowed | allowed | <- differs |
-> | mknod b 8:1 † | allowed | allowed | allowed |  |
->
-> † covered by a built-in allow rule: runc, crun, youki
+```jsonl
+{"errno":1,"label":"mknod b 8:0","name":"EPERM","ok":false,"probe":0}
+{"label":"mknod b 8:1","ok":true,"probe":1}
+{"done":2}
+```
 
-The report header records the host (kernel, cgroup version and driver, SELinux mode), the probe
-binary's version and sha256, and, for each runtime, its path, `--version` output and binary
-sha256, all read at run time.
-
-Fixtures are TOML files: a fragment of OCI config plus a list of probes to run inside the
-container. See [FIXTURES.md](FIXTURES.md).
+`results/results.json` includes the config, runtime calls and raw probe results for each
+measurement. For a rejected config, check the runtime's `create.stderr` under
+`results/runs/<fixture>/<runtime>/`. See [FIXTURES.md](FIXTURES.md) to write a fixture
+and [TESTING.md](TESTING.md) to run the full verification suite.
 
 ## Outcomes
 
-Each cell holds exactly one of these:
+Differences and skips can both give an exit code of zero. Check the cells before drawing
+conclusions. An invalid fixture, an operational error, an interruption or leftover resources
+make the command exit non-zero.
 
 | outcome | meaning |
 |---|---|
-| `rejected` | `create` exited non-zero, so the runtime refused the config. stderr is kept. |
+| `rejected` | `create` exited non-zero. Check stderr for the cause. |
 | `start-failed` | `create` succeeded, then `start` failed, or the probe process exited before reporting every probe. |
-| `denied (EPERM)` | The probe's syscall failed with EPERM, the errno the device cgroup returns. |
-| `allowed` | The syscall got past the device cgroup. If the driver then answered ENXIO or ENODEV, the errno is shown, for example `allowed (ENXIO)`. |
+| `denied (EPERM)` | The syscall returned EPERM. Other restrictions can also cause EPERM, so check the control probe. |
+| `allowed` | The syscall succeeded, or an open reached the driver layer and returned ENXIO or ENODEV. `allowed (ENXIO)` means the open still failed. |
 | `error (ERRNO)` | Any other errno, such as EACCES from SELinux or ENOENT for a missing node. |
 | `timeout` | A runtime call or the probe process ran past its time limit. |
-| `killed (SIGNAL)` | The runtime itself was terminated by a signal during `create`, `start` or `state`: a crash, not an answer about the config. |
+| `killed (SIGNAL)` | A signal terminated the runtime during `create`, `start` or `state`. |
 | `skipped: REASON` | The host lacks a prerequisite, the probe self-test failed on that runtime, or the run stopped before the cell was measured. |
 
 When a tool error stops a fixture, the affected runtime's column shows `skipped: REASON` with
@@ -83,13 +101,14 @@ appears above the Markdown table and in the fixture's `stopped` field in JSON.
 
 ## Safety
 
-ociwitness runs as root because it creates cgroups, device nodes and containers. It keeps what it
-touches inside paths it owns and removes them when it exits:
+ociwitness runs as root because it creates cgroups, device nodes and containers. Use
+trusted binaries and review fixtures before running them. An `open` probe can reach a real
+device driver.
 
 - Each invocation gets its own work directory (`/var/tmp/ociwitness-RUNID`, mode 0700), and each
   runtime its own state directory (`--root`).
-- Fixtures can set only capabilities, device nodes and device cgroup rules. Hooks, mounts and every
-  other config field are rejected before anything runs.
+- Fixtures can set only capabilities, device nodes and device cgroup rules. The tool rejects
+  a fixture that sets hooks, mounts or other config fields before running it.
 - Each container gets its own cgroup under a parent the tool creates
   (`/sys/fs/cgroup/ociwitness-RUNID/`).
 - Every runtime call reads stdin from `/dev/null`, writes stdout and stderr to files, and runs
@@ -102,30 +121,15 @@ touches inside paths it owns and removes them when it exits:
   container, or the tool cannot tell, it keeps that runtime's state directory so the container
   can still be inspected and deleted by hand.
 
-## Scope
+## Scope and maintenance
 
-The first release covers device cgroup fixtures on cgroup v2 with the cgroupfs driver. Probes are
-`mknod` of a block or char device and `open` of a device node. Specs are built with `oci-spec`
-(youki-dev/oci-spec-rs). The bundled fixtures cover the two cases in youki-dev/youki#3911 and an
-explicit mknod deny under an allow-all rule.
+The supported setup is Linux as root with cgroup v2 and the cgroupfs driver. Rootless
+runs, cgroup v1 and the systemd cgroup driver are outside this scope. Each fixture runs
+once per runtime. A single run cannot tell you how often an intermittent failure occurs.
 
-Planned next:
-
-- Repeat mode: `--repeat N` runs each cell N times and prints a histogram of outcomes per cell. A
-  cell that does not give the same answer every time is a finding in itself. youki-dev/youki#3950
-  is an example: a terminal output flake that showed up in CI but not in 800 local runs.
-- A systemd driver column (`--runtime youki-systemd=/usr/local/bin/youki,--systemd-cgroup`).
-  youki-dev/youki#3911 lists youki's systemd driver as a separate case; that driver applies device
-  rules as a deny-all `DeviceAllow` plus youki's eBPF program.
-- Terminal fixtures.
-
-Not planned: pass or fail verdicts against the spec (runtime-tools covers that), CI integration,
-rootless runs, and spec areas other than devices until the device fixtures have proved the format.
-
-## Requirements
-
-- Linux, root, and cgroup v2 for the bundled fixtures.
-- The runtimes to compare, given by path. ociwitness does not download or install runtimes.
+Maintenance focuses on reproducible device cgroup differences and fixes to the
+measurements. For a result that differs from the sample, include the fixture, the report
+and the relevant probe output or runtime stderr. Review paths and logs before sharing them.
 
 ## License
 

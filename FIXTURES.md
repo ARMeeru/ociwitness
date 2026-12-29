@@ -150,9 +150,7 @@ The binary writes one JSON line per probe to `/ociwitness/out/results.jsonl`:
 {"done":2}
 ```
 
-Results stay off stdout and stderr, which belong to the process under test and are saved as
-separate files. The planned terminal fixtures need this, because there stdout is the terminal
-being measured.
+The tool saves stdout and stderr in separate files so runtime messages stay out of the probe results.
 
 A run without the closing `done` line never counts as complete, so a probe killed halfway is not
 mistaken for a finished one. It is reported as `start-failed`, or as `timeout` or `killed` when
