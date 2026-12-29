@@ -74,7 +74,12 @@ Each cell holds exactly one of these:
 | `error (ERRNO)` | Any other errno, such as EACCES from SELinux or ENOENT for a missing node. |
 | `timeout` | A runtime call or the probe process ran past its time limit. |
 | `killed (SIGNAL)` | The runtime itself was terminated by a signal during `create`, `start` or `state`: a crash, not an answer about the config. |
-| `skipped: REASON` | The host lacks a prerequisite, such as cgroup v2, or the probe self-test failed on that runtime. Nothing in the cell was measured. |
+| `skipped: REASON` | The host lacks a prerequisite, the probe self-test failed on that runtime, or the run stopped before the cell was measured. |
+
+When a tool error stops a fixture, the affected runtime's column shows `skipped: REASON` with
+the error. Later runtimes show `skipped: not run`. After Ctrl-C, any unfinished runtime shows
+`skipped: not run`. Completed results stay in both reports. The reason for stopping also
+appears above the Markdown table and in the fixture's `stopped` field in JSON.
 
 ## Safety
 
